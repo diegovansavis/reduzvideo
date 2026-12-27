@@ -4,6 +4,8 @@ import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
+import android.database.MatrixCursor
+import android.provider.OpenableColumns
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import java.io.File
@@ -18,7 +20,8 @@ class ApkFileProvider : ContentProvider() {
         val ctx = context ?: return null
         val f = File(ctx.cacheDir, path.substring("/cache/".length))
         return try {
-            if (f.canonicalPath.startsWith(ctx.cacheDir.canonicalPath)) f else null
+            val root = ctx.cacheDir.canonicalPath
+            if (f.canonicalPath == root || f.canonicalPath.startsWith(root + File.separator)) f else null
         } catch (e: Exception) { null }
     }
 
@@ -28,11 +31,9 @@ class ApkFileProvider : ContentProvider() {
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         val f = fileForUri(uri)
         if (f == null || !f.exists()) throw FileNotFoundException(uri.toString())
-        val m = if (mode.contains("w"))
-            ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_CREATE or
-                ParcelFileDescriptor.MODE_TRUNCATE
-        else ParcelFileDescriptor.MODE_READ_ONLY
-        return ParcelFileDescriptor.open(f, m)
+        // Só leitura: ninguém precisa escrever no cache do app.
+        if (mode.contains("w") || mode.contains("+")) throw FileNotFoundException(uri.toString())
+        return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
     }
 
     override fun getType(uri: Uri): String {
@@ -49,7 +50,21 @@ class ApkFileProvider : ContentProvider() {
         }
     }
 
-    override fun query(u: Uri, p: Array<out String>?, s: String?, a: Array<out String>?, o: String?): Cursor? = null
+    override fun query(u: Uri, p: Array<out String>?, s: String?, a: Array<out String>?, o: String?): Cursor {
+        val cols = p ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        val cur = MatrixCursor(cols)
+        val f = fileForUri(u)
+        if (f != null && f.exists()) {
+            cur.addRow(cols.map { col ->
+                when (col) {
+                    OpenableColumns.DISPLAY_NAME -> f.name
+                    OpenableColumns.SIZE -> f.length()
+                    else -> null
+                }
+            }.toTypedArray())
+        }
+        return cur
+    }
     override fun insert(u: Uri, v: ContentValues?): Uri? = null
     override fun delete(u: Uri, s: String?, a: Array<out String>?): Int = 0
     override fun update(u: Uri, v: ContentValues?, s: String?, a: Array<out String>?): Int = 0

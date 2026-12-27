@@ -13,7 +13,7 @@ embutido no app, então funciona igual no celular fraco.
 - Tutorial de primeira abertura, log de erros copiável.
 - Atualização automática: avisa por notificação e bloqueia com
   "Atualizar agora" quando sai versão nova — sem botão "Depois".
-- Android 8+ (API 26+), 32 e 64 bits cobertos (arm64-v8a e x86_64).
+- Android 8+ (API 26+), arm64-v8a e x86_64 (celular 32 bits não é suportado).
 
 ## Como o ffmpeg roda
 
@@ -45,8 +45,11 @@ node deploy.mjs
 ```
 
 Sobe `web/` (APK + `version.json`) para o Worker `reduzvideo` em
-`reduzvideo.diegovansaviscabal.workers.dev`. O app confere
-`/version.json` a cada minuto.
+`reduzvideo.diegovansaviscabal.workers.dev`. O APK passa do limite de
+25 MB dos assets, então o Worker redireciona `/ReduzVideo.apk` para o APK
+da release no GitHub. O app confere `/version.json` ao abrir, a cada
+minuto aberto e a cada 15 minutos em segundo plano por alarme do
+Android — sem notificação fixa; aviso só quando há versão nova.
 
 ## Estrutura
 
@@ -59,7 +62,7 @@ android/
   src/com/reduzvideo/app/
     MainActivity.kt     # UI executiva, SAF, salvar/compartilhar, log, update
     VideoCompressor.kt  # roda o ffmpeg e parseia progresso
-    UpdateService.kt    # vigia version.json a cada 1 min
+    UpdateChecker.kt    # confere version.json por alarme, sem notificação fixa
     ApkFileProvider.kt  # FileProvider p/ instalar update e compartilhar
     AppLog.kt           # log de erros local e copiável
     BootReceiver.kt     # religa o vigia de update no boot
@@ -68,3 +71,14 @@ web/
   version.json
 worker.js           # Worker mínimo: serve os assets
 ```
+
+## Versões
+
+- **1.1** — corrige a notificação fixa "Verificando atualizações" presa na
+  tela de bloqueio (era serviço em primeiro plano; agora é alarme do
+  Android, aviso só com versão nova) e vários erros: vídeo pequeno não é
+  mais ampliado, saída sempre yuv420p, abrir/salvar vídeo fora da tela
+  principal, botão Cancelar na compressão, download de atualização com
+  progresso e conferência de tamanho, log só de erros sem repetir o mesmo
+  erro e limpo ao atualizar.
+- **1.0** — primeira versão.

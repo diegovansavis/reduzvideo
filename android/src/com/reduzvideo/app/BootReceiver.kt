@@ -4,11 +4,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 
-/** Religa a verificação de atualizações quando o celular reinicia. */
+/** Ao reiniciar o celular, agenda a checagem de atualização (sem notificação fixa). */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         if (Intent.ACTION_BOOT_COMPLETED == intent.action) {
-            try { UpdateService.start(ctx) } catch (ignored: Exception) {}
+            UpdateChecker.schedule(ctx, 60_000)
         }
     }
 }

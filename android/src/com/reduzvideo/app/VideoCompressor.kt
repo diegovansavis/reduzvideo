@@ -8,10 +8,18 @@ import java.io.InputStreamReader
 /**
  * Comprime vídeo chamando o ffmpeg embutido como biblioteca nativa
  * (lib/arm64-v8a|x86_64/libffmpeg.so): H.264 com libx264, teto de 720p no
- * lado maior, CRF agressivo e áudio copiado sem perder qualidade. O ffmpeg
+ * lado maior (nunca amplia vídeo pequeno), CRF agressivo e áudio AAC. O ffmpeg
  * resolve sozinho rotação, proporção e formatos. Roda numa thread.
  */
 class VideoCompressor(private val ctx: Context) {
+
+    @Volatile private var process: Process? = null
+    @Volatile private var cancelled = false
+
+    fun cancel() {
+        cancelled = true
+        try { process?.destroy() } catch (ignored: Exception) {}
+    }
 
     interface Listener {
         fun onProgress(pct: Int)
@@ -25,7 +33,10 @@ class VideoCompressor(private val ctx: Context) {
         val nd = File(ctx.applicationInfo.nativeLibraryDir)
         val bin = File(nd, "libffmpeg.so")
         if (!bin.exists() || !File(nd, "libc++_shared.so").exists()) {
-            throw IllegalStateException("ffmpeg não encontrado em $nd")
+            throw IllegalStateException(
+                "Este celular não é suportado pelo ReduzVídeo " +
+                "(${android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arquitetura desconhecida"})."
+            )
         }
         return bin
     }
@@ -33,14 +44,20 @@ class VideoCompressor(private val ctx: Context) {
     fun run(input: File, output: File, listener: Listener) {
         try {
             val bin = ffmpegBin()
-            val vf = "scale=1280:1280:force_original_aspect_ratio=decrease," +
-                "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+            // min(1280,iw): teto de 720p no lado maior SEM ampliar vídeo
+            // que já é pequeno (ampliar só pesava o arquivo).
+            val vf = "scale='min(1280,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease," +
+                "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1"
             val baseArgs = mutableListOf(
                 "-hide_banner", "-nostdin", "-y",
                 "-i", input.absolutePath,
                 "-map", "0:v:0", "-map", "0:a:0?",
                 "-vf", vf,
+                // yuv420p: vídeo 10-bit/HDR sai em formato que qualquer
+                // celular e o WhatsApp abrem (High10 não abria em vários).
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
+                "-pix_fmt", "yuv420p",
+                "-map_metadata", "-1",
                 "-movflags", "+faststart"
             )
             // Vídeo libx264 CRF30; áudio re-encode AAC 128k (o copy manteria
@@ -50,7 +67,14 @@ class VideoCompressor(private val ctx: Context) {
                 baseArgs + listOf("-c:a", "aac", "-b:a", "128k", output.absolutePath),
                 listener
             )
+            if (cancelled) {
+                if (output.exists()) output.delete()
+                listener.onError("Compressão cancelada.")
+                return
+            }
             if (code != 0 || !output.exists() || output.length() <= 0) {
+                if (output.exists()) output.delete()
+                AppLog.log(ctx, "ffmpeg", Exception("código $code\n$lastFfmpegTail"))
                 listener.onError("Não consegui comprimir esse vídeo.")
                 return
             }
@@ -61,12 +85,16 @@ class VideoCompressor(private val ctx: Context) {
         }
     }
 
+    @Volatile private var lastFfmpegTail = ""
+
     /** Roda o ffmpeg lendo a saída: pega Duração e time= pro progresso. */
     private fun runFfmpeg(bin: File, args: List<String>, listener: Listener): Int {
         val pb = ProcessBuilder(listOf(bin.absolutePath) + args)
         pb.redirectErrorStream(true)
         pb.environment()["LD_LIBRARY_PATH"] = bin.parent ?: ctx.filesDir.absolutePath
         val p = pb.start()
+        process = p
+        val tail = java.util.ArrayDeque<String>()
         var totalUs = -1L
         var lastPct = -1
         BufferedReader(InputStreamReader(p.inputStream)).use { r ->
@@ -75,6 +103,8 @@ class VideoCompressor(private val ctx: Context) {
             val timeRe = Regex("""time=(\d+):(\d+):([\d.]+)""")
             while (r.readLine().also { line = it } != null) {
                 val l = line!!
+                tail.addLast(l)
+                while (tail.size > 15) tail.removeFirst()
                 if (totalUs < 0) {
                     durRe.find(l)?.let { m ->
                         totalUs = (m.groupValues[1].toLong() * 3600 +
@@ -93,7 +123,10 @@ class VideoCompressor(private val ctx: Context) {
                 }
             }
         }
-        return p.waitFor()
+        val code = p.waitFor()
+        process = null
+        lastFfmpegTail = tail.joinToString("\n")
+        return code
     }
 
     private fun friendly(e: Exception): String = when {
