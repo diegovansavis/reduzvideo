@@ -1,0 +1,5 @@
+# Assinatura do ReduzVídeo: NUNCA subir para o Git
+reduzvideo.keystore
+.keystore-pass
+build/
+*.apk.idsig
